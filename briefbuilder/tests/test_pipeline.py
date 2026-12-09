@@ -121,6 +121,20 @@ def test_build_rejects_empty_query_set(tmp_path):
     assert result.status == "rejected" and result.reject_reason == "empty_query_set"
 
 
+def test_one_bad_answer_from_the_scrubber_is_asked_again(tmp_path):
+    clean = "The ministry stated the vote passed. Polls show 52 percent support in the region."
+
+    class Flaky(FakeScrubberLLM):
+        calls = 0
+
+        def chat_json(self, messages, max_tokens=None):
+            Flaky.calls += 1
+            return "not a dict" if Flaky.calls == 1 else {"cleaned_brief": clean, "removals": []}
+
+    result = _pipeline(tmp_path, Flaky()).build(MARKET, now=NOW)
+    assert result.status == "frozen" and Flaky.calls == 2
+
+
 def test_duplicate_build_rejects(tmp_path):
     clean = "The ministry stated the vote passed. Polls show 52 percent support in the region."
     p = _pipeline(tmp_path, FakeScrubberLLM(cleaned=clean))

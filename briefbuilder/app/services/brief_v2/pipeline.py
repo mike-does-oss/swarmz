@@ -145,6 +145,8 @@ class BriefPipeline:
             return self._reject(problem, now, latest_reading=reading)
         raw_brief = assemble(qp, triage_result, now, self.assembler_llm, discarded=discarded)
         scrub_result = scrub(raw_brief, self.scrubber_llm)
+        if scrub_result.degraded:      # one bad answer from the scrubber: ask once more before a brief already paid for is thrown away
+            scrub_result = scrub(raw_brief, self.scrubber_llm)
 
         if scrub_result.degraded:
             return self._reject('scrubber_degraded', now)
