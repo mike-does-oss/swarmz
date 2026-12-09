@@ -668,7 +668,7 @@ function mountOverview() {
     return `<tr class="go" data-go="run-${r.run_id}">
       <td class="nw">${r.finished.slice(11, 16)}<small>${r.finished.slice(0, 10)}</small></td>
       <td class="tk">${esc(r.question_id)}</td>
-      <td class="qc"><a href="#run-${r.run_id}" data-go="run-${r.run_id}">${esc(r.question)}</a></td>
+      <td class="qc"><a href="#run-${r.run_id}" data-go="run-${r.run_id}">${esc(r.question)}</a>${r.earlier ? '<small>earlier run, since run again on a newer brief</small>' : ''}</td>
       <td>${strip(r)}</td>
       <td class="n">${r.market != null ? P(r.market) : P(r.a0) + '<small>single call</small>'}</td><td class="n">${P(r.a0)}</td><td class="n">${P(a.prior)}</td><td class="n"><b style="color:${tint(a.equal)}">${P(a.equal)}</b></td>
       <td class="n">${signed(moved)}</td><td class="n">${r.sd_alone == null ? '–' : (r.sd_alone * 100).toFixed(1)} / ${r.sd_final == null ? '–' : (r.sd_final * 100).toFixed(1)}</td>

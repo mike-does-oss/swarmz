@@ -249,15 +249,24 @@ def finished(con) -> set[str]:
         "SELECT DISTINCT question_id FROM runs WHERE arm = 'PANEL' AND status = 'complete'").fetchall()}
 
 
-def freeze(con, ticker: str, log=print, own: dict | None = None) -> str | None:
+def freeze(con, ticker: str, log=print, own: dict | None = None, fresh: bool = False) -> str | None:
     """Brief the market and register it. Returns why it could not, or None. ``own`` is an own question's
-    text, resolves date and criteria: it has no Kalshi market, so no market price, tags or automatic outcome."""
+    text, resolves date and criteria: it has no Kalshi market, so no market price, tags or automatic outcome.
+    ``fresh`` builds a new brief for a question that already has one, for a second forecast nearer its date."""
     import sqlite3
     from . import cli, picker, usage
     from .registry import store
 
-    if store.get_question(con, ticker):
+    known = store.get_question(con, ticker)
+    if known and not fresh:
         return None
+    if known and known["status"] == "resolved":
+        return "the question had already resolved before its fresh run"
+    if known and Path(picker.BRIEF_LOG).exists():      # the builder logs one build per question: clear the earlier one
+        old = sqlite3.connect(picker.BRIEF_LOG)
+        old.execute("DELETE FROM predictions WHERE question_id = ?", [ticker])
+        old.commit()
+        old.close()
     result, tracker = picker.build_brief(ticker, min_words=int(os.environ.get("SWARMZ_QUEUE_MIN_BRIEF_WORDS", "800")), own=own)
     cost = usage.save(con, tracker, context="brief", question_id=ticker)
     log(f"brief {ticker}: {result.get('status')}, {result.get('word_count')} words, ${cost:.4f}")
@@ -266,6 +275,14 @@ def freeze(con, ticker: str, log=print, own: dict | None = None) -> str | None:
     src = sqlite3.connect(picker.BRIEF_LOG)
     src.row_factory = sqlite3.Row
     row = src.execute("SELECT * FROM predictions WHERE question_id = ?", [ticker]).fetchone()
+    if known:
+        path = Path(picker.BRIEFS_DIR) / f"{row['brief_hash']}.md" if row is not None else None
+        if path is None or not path.exists():
+            return "brief frozen but its file is missing"
+        store.refresh_question(con, ticker, row["freeze_ts"], path)
+        if not own:
+            cli._record_market(con, ticker)
+        return None
     if own and row is not None:
         path = Path(picker.BRIEFS_DIR) / f"{row['brief_hash']}.md"
         if not path.exists():
@@ -278,19 +295,26 @@ def freeze(con, ticker: str, log=print, own: dict | None = None) -> str | None:
     return None
 
 
-def run_market(ticker: str, log=print, own: dict | None = None) -> str | None:
-    """Brief, single call and panel for one Kalshi ticker or one own question. Returns why it failed, or None."""
+def panel_runs(con, ticker: str) -> int:
+    return con.execute("SELECT count(*) FROM runs WHERE question_id = ? AND arm = 'PANEL' AND status = 'complete'",
+                       [ticker]).fetchone()[0]
+
+
+def run_market(ticker: str, log=print, own: dict | None = None, fresh: bool = False) -> str | None:
+    """Brief, single call and panel for one Kalshi ticker or one own question. Returns why it failed, or None.
+    ``fresh`` runs a question that already has a forecast again, on a new brief."""
     from . import cli
     from .registry.db import connect
     try:
         con = connect()
-        why = freeze(con, ticker, log, own)
+        before = panel_runs(con, ticker)
+        why = freeze(con, ticker, log, own, fresh)
         con.close()
         if why:
             return why
         cli.run(ticker, arms=ARMS, seed=0, workers=8)
         con = connect()
-        ok = ticker in finished(con)
+        ok = panel_runs(con, ticker) > before
         con.close()
         return None if ok else "run did not complete"
     except Exception as e:  # the tick must go on to save what was done
@@ -344,12 +368,14 @@ def closed_reason(ticker: str, session=None, at=None) -> str | None:
 
 
 def next_queued(pg, done: set[str]) -> tuple[str | None, int]:
-    """The oldest queued market or question, and how many more wait behind it. Marks rows the registry already finished."""
-    rows = pg.execute("select id from queue where status = 'queued' order by at").fetchall()
+    """The oldest queued market or question, and how many more wait behind it. Marks rows the registry already
+    finished, except those queued for a fresh run."""
+    rows = pg.execute("select id, fresh from queue where status = 'queued' order by at").fetchall()
+    again = {r[0] for r in rows if r[1]}
     ids = [r[0] for r in rows]
-    for t in [t for t in ids if t in done]:
+    for t in [t for t in ids if t in done and t not in again]:
         pg.execute("update queue set status = 'done', note = null where id = %s", [t])
-    todo = [t for t in ids if t not in done]
+    todo = [t for t in ids if t not in done or t in again]
     return (todo[0], len(todo) - 1) if todo else (None, 0)
 
 
@@ -383,10 +409,11 @@ def tick(*, run: bool = True, settle: bool = True, budget_s: float = 780, only: 
 
         ticker, waiting = next_queued(pg, done)
         if only:
-            ok = pg.execute("select 1 from queue where id = %s and status = 'queued'", [only]).fetchone()
-            if not ok or only in done:
+            ok = pg.execute("select fresh from queue where id = %s and status = 'queued'", [only]).fetchone()
+            ok = bool(ok) and (only not in done or bool(ok[0]))
+            if not ok:
                 log(f"{only} is not waiting in the queue")
-            ticker, waiting = (only, max(0, waiting)) if ok and only not in done else (None, 0)
+            ticker, waiting = (only, max(0, waiting)) if ok else (None, 0)
         cap = int(os.environ.get("SWARMZ_QUEUE_MAX_PER_DAY", "12"))
         recent = pg.execute("select count(*) from queue where ran_at > now() - interval '24 hours'").fetchone()[0]
         while run and ticker and recent < cap:      # a market that closed while it waited is set aside, at no cost
@@ -406,7 +433,8 @@ def tick(*, run: bool = True, settle: bool = True, budget_s: float = 780, only: 
         else:
             log(f"running {ticker} ({waiting} more waiting)")
             title = pg.execute("update queue set status = 'running', ran_at = now(), note = null where id = %s "
-                               "returning text, kind, resolves, criteria", [ticker]).fetchone()
+                               "returning text, kind, resolves, criteria, fresh", [ticker]).fetchone()
+            fresh = bool(title and title[4])
             own = {"text": title[0], "resolves": title[2], "criteria": title[3]} if title and title[1] == "q" else None
             from . import progress
             live = None
@@ -416,7 +444,9 @@ def tick(*, run: bool = True, settle: bool = True, budget_s: float = 780, only: 
             except Exception as e:
                 log(f"live view unavailable: {type(e).__name__}: {str(e)[:200]}")
             try:
-                why = run_market(ticker, log, own)
+                if fresh:
+                    log(f"{ticker} has a forecast already: this is a fresh run on a new brief")
+                why = run_market(ticker, log, own, fresh)
             finally:
                 progress.set_sink(None)
             try:
@@ -431,7 +461,8 @@ def tick(*, run: bool = True, settle: bool = True, budget_s: float = 780, only: 
                 out["held"] = ticker
                 log(f"held {ticker}: {held} ({why})")
             else:
-                pg.execute("update queue set status = %s, note = %s where id = %s", ["failed" if why else "done", why, ticker])
+                pg.execute("update queue set status = %s, note = %s, fresh = (fresh and %s) where id = %s",
+                           ["failed" if why else "done", why, bool(why), ticker])     # a failed fresh run stays one when retried
                 out["failed" if why else "ran"] = ticker
                 if why:
                     log(f"set aside {ticker}: {why}")

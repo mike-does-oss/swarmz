@@ -71,7 +71,7 @@ def test_reports_by_tag(con, cfg):
         add_q(con, qid, "2026-11-01", split="train")
         tags.set_tags(con, qid, [("topic", topic)], "manual")
         run_arm(con, qid, "A3", llm=FakeLLM())
-        store.set_outcome(con, qid, outcome, "2026-12-01")
+        store.set_outcome(con, qid, outcome, "2099-12-01")   # after the run, whenever the test is run
         score_question(con, qid)
     counts = {(r["key"], r["value"]): r["questions"] for r in tag_counts(con)}
     assert counts == {("topic", "Fed"): 2, ("topic", "AI"): 1}

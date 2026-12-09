@@ -72,6 +72,9 @@ def panel_run(run):
 runs = [panel_run(r) for r in rows("select * from runs where arm = 'PANEL' and status = 'complete' order by started_at desc")]
 runs = [r for r in runs if r["has_likes"]]                # the final design keeps likes; runs made before it are left out
 latest = {r["question_id"]: r for r in reversed(runs)}
+for r in runs:                                            # a question run again on a newer brief: the earlier run is kept,
+    if latest[r["question_id"]] is not r:                 # but the market price on file belongs to the newer freeze
+        r["earlier"], r["market"] = True, None
 
 # ---- scoring: mean Brier over finished runs whose question has resolved, beside the cheap answers on the same questions
 done = [r for r in latest.values() if r["brier"] is not None and r["outcome"] in (0, 1) and not r["late"]]
@@ -99,7 +102,7 @@ for a in runs[0]["agents"] if runs else []:
             mine.append((r, me))
     moves = [abs(me["final"] - me["alone"]) for _, me in mine if me["final"] is not None and me["alone"] is not None]
     likes = sum(p["likes"].count(pid) for r, _ in mine for p in r["posts"])
-    ids = [r["run_id"] for r, _ in mine if not r["late"]] or [""]
+    ids = [r["run_id"] for r, _ in mine if not r["late"] and not r.get("earlier")] or [""]
     sc = rows(f"select count(*) n, avg(brier) brier from scores where persona_id = ? and run_id in ({','.join('?' * len(ids))})", [pid] + ids)[0]
     agents.append({"id": pid, "name": a["name"], "method": a["method"], "runs": len(mine),
                    "challenger": sum(1 for _, me in mine if me["challenger"]),

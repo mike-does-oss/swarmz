@@ -39,12 +39,12 @@ def test_unpack_writes_only_the_registry_and_briefs(tmp_path):
 
 
 class FakePg:
-    def __init__(self, queued):
-        self.queued, self.done = list(queued), []
+    def __init__(self, queued, fresh=()):
+        self.queued, self.fresh, self.done = list(queued), set(fresh), []
 
     def execute(self, sql, args=()):
-        if sql.startswith("select id from queue"):
-            return type("R", (), {"fetchall": lambda s: [(t,) for t in self.queued]})()
+        if sql.startswith("select id, fresh from queue"):
+            return type("R", (), {"fetchall": lambda s: [(t, t in self.fresh) for t in self.queued]})()
         assert sql.startswith("update queue set status = 'done'")
         self.done.append(args[0])
 
@@ -54,6 +54,59 @@ def test_next_queued_skips_and_marks_markets_the_registry_already_finished():
     assert cloud.next_queued(pg, {"KXOLD-T1"}) == ("KXNEW-T1", 1)
     assert pg.done == ["KXOLD-T1"]
     assert cloud.next_queued(FakePg([]), set()) == (None, 0)
+
+
+def test_a_finished_question_queued_for_a_fresh_run_is_run_again():
+    pg = FakePg(["KXOLD-T1", "KXOLD-T2", "KXNEW-T1"], fresh=["KXOLD-T2"])
+    assert cloud.next_queued(pg, {"KXOLD-T1", "KXOLD-T2"}) == ("KXOLD-T2", 1)
+    assert pg.done == ["KXOLD-T1"]
+
+
+def test_a_fresh_run_gets_a_new_brief_and_keeps_the_question(tmp_path, monkeypatch):
+    import sqlite3
+    from swarmz import cli, picker, usage
+    from swarmz.registry import store
+    from swarmz.registry.db import connect
+
+    briefs = tmp_path / "briefs_v2"
+    briefs.mkdir()
+    (briefs / "old111.md").write_text("what was known three weeks ago")
+    (briefs / "new222.md").write_text("what is known today")
+    log = tmp_path / "shoals.db"
+    src = sqlite3.connect(log)
+    src.execute("create table predictions (question_id text primary key, brief_hash text, freeze_ts text)")
+    src.execute("insert into predictions values ('KXA-T1', 'old111', '2026-11-10T12:00:00Z')")
+    src.commit()
+    monkeypatch.setattr(picker, "BRIEF_LOG", log)
+    monkeypatch.setattr(picker, "BRIEFS_DIR", briefs)
+    built, priced = [], []
+
+    def build_brief(ticker, min_words=None, own=None):
+        left = sqlite3.connect(log).execute("select count(*) from predictions where question_id = ?", [ticker]).fetchone()[0]
+        built.append(left)                      # the builder logs one build per question: the earlier one must be gone
+        s = sqlite3.connect(log)
+        s.execute("insert into predictions values (?, 'new222', '2026-12-09T10:00:00Z')", [ticker])
+        s.commit()
+        return {"status": "frozen", "word_count": 4}, usage.Tracker()
+    monkeypatch.setattr(picker, "build_brief", build_brief)
+    monkeypatch.setattr(cli, "_record_market", lambda con, qid: priced.append(qid))
+
+    con = connect(":memory:")
+    store.add_question(con, question_id="KXA-T1", question_text="Will A happen?", freeze_ts="2026-11-10T12:00:00Z",
+                       brief_path=briefs / "old111.md", source="kalshi")
+    store.set_market_prob(con, "KXA-T1", 0.4, None)
+    first = store.get_question(con, "KXA-T1")
+
+    assert cloud.freeze(con, "KXA-T1", log=lambda m: None) is None and built == []     # not fresh: nothing is rebuilt
+    assert cloud.freeze(con, "KXA-T1", log=lambda m: None, fresh=True) is None
+    q = store.get_question(con, "KXA-T1")
+    assert built == [0] and priced == ["KXA-T1"]
+    assert store.read_brief(q) == b"what is known today" and q["brief_sha256"] != first["brief_sha256"]
+    assert q["freeze_ts"] > first["freeze_ts"] and q["market_prob"] is None      # the old price went with the old freeze
+    assert (q["question_text"], q["split"], q["source"]) == (first["question_text"], first["split"], first["source"])
+
+    store.set_outcome(con, "KXA-T1", 1, "2026-12-10T00:00:00Z")
+    assert "already resolved" in cloud.freeze(con, "KXA-T1", log=lambda m: None, fresh=True) and built == [0]
 
 
 class LivePg:

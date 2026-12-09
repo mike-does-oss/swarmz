@@ -14,5 +14,7 @@ await sql.transaction([
   sql`alter table queue add column if not exists ran_at timestamptz`,
   sql`alter table queue drop constraint if exists queue_status_check`,
   sql`alter table queue add constraint queue_status_check check (status in ('queued','rejected','running','done','failed'))`,
+  // a finished question queued again for a second forecast on a new brief
+  sql`alter table queue add column if not exists fresh boolean not null default false`,
 ]);
 console.log('tables ready');

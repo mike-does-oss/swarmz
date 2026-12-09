@@ -72,6 +72,9 @@ export const add = async e => (await run(sql => [sql`
   insert into queue (id, kind, status, text, resolves, criteria) values (${e.id}, ${e.kind}, 'queued', ${e.text}, ${e.resolves}, ${e.criteria})
   on conflict (id) do update set status = 'queued', at = now(), note = null, text = coalesce(excluded.text, queue.text) where queue.status in ('rejected', 'failed')`], null, true)).state;
 
+// A finished question goes back in the queue for a second forecast on a new brief. Its earlier run is kept.
+export const again = async id => (await run(sql => [sql`update queue set status = 'queued', fresh = true, note = null, ran_at = null, at = now() where id = ${id} and status = 'done'`], null, true)).state;
+
 // Sign in attempts: five wrong tries from one address in 15 minutes locks it out, and so do sixty from anywhere in an hour.
 export async function locked(ip) {
   const [r] = await db()`select count(*) filter (where ip_hash = ${ip} and at > now() - interval '15 minutes')::int as mine, count(*) filter (where at > now() - interval '1 hour')::int as everyone from login_attempts`;

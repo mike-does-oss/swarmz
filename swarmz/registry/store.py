@@ -144,6 +144,15 @@ def add_question(con, *, question_id: str, question_text: str, freeze_ts, brief_
     return get_question(con, question_id)
 
 
+def refresh_question(con, question_id: str, freeze_ts, brief_path: str | Path) -> dict:
+    """Point a question at a newer brief for a second forecast. Earlier runs keep the hash of the brief they
+    read. The market price is cleared: it belonged to the earlier freeze, and the caller records the new one."""
+    brief_path = str(Path(brief_path).resolve())
+    con.execute("""UPDATE questions SET freeze_ts = ?, brief_sha256 = ?, brief_path = ?, market_prob = NULL, market_ts = NULL
+                   WHERE question_id = ?""", [utc(freeze_ts), sha256_file(brief_path), brief_path, question_id])
+    return get_question(con, question_id)
+
+
 def get_question(con, question_id: str) -> dict | None:
     r = rows(con, "SELECT * FROM questions WHERE question_id = ?", [question_id])
     return r[0] if r else None
