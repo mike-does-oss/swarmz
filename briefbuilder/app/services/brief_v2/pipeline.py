@@ -145,11 +145,11 @@ class BriefPipeline:
             return self._reject(problem, now, latest_reading=reading)
         raw_brief = assemble(qp, triage_result, now, self.assembler_llm, discarded=discarded)
         scrub_result = scrub(raw_brief, self.scrubber_llm)
-        if scrub_result.degraded:      # one bad answer from the scrubber: ask once more before a brief already paid for is thrown away
-            scrub_result = scrub(raw_brief, self.scrubber_llm)
+        if scrub_result.degraded and not scrub_result.cut_off:   # one bad answer: ask once more before a brief already
+            scrub_result = scrub(raw_brief, self.scrubber_llm)   # paid for is thrown away. A cut-off answer would be cut off again.
 
         if scrub_result.degraded:
-            return self._reject('scrubber_degraded', now)
+            return self._reject(f'scrubber_degraded:{scrub_result.why}' if scrub_result.why else 'scrubber_degraded', now)
         cleaned = scrub_result.cleaned_brief
         # The scrubber is a model and sometimes leaves a stray mention. Throwing the whole brief away over one
         # line wastes what it cost to build, so drop the lines that still mention odds and check again; the

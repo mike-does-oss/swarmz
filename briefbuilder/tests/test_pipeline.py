@@ -87,7 +87,22 @@ def test_build_freezes_and_persists(tmp_path):
 def test_build_rejects_when_scrubber_degraded(tmp_path):
     p = _pipeline(tmp_path, FakeScrubberLLM(degraded_payload="not a dict"))
     result = p.build(MARKET, now=NOW)
-    assert result.status == "rejected" and result.reject_reason == "scrubber_degraded"
+    assert result.status == "rejected" and result.reject_reason == "scrubber_degraded:answer was not a JSON object"
+
+
+def test_a_scrubber_answer_cut_off_at_the_token_limit_is_named_and_not_asked_again(tmp_path):
+    from app.utils.llm_client import CutOff
+
+    class Long(FakeScrubberLLM):
+        calls = 0
+
+        def chat_json(self, messages, max_tokens=None):
+            Long.calls += 1
+            raise CutOff(f"answer cut off at max_tokens={max_tokens}")
+
+    result = _pipeline(tmp_path, Long()).build(MARKET, now=NOW)
+    assert result.status == "rejected" and Long.calls == 1
+    assert result.reject_reason == "scrubber_degraded:CutOff: answer cut off at max_tokens=32000"
 
 
 def test_a_line_that_still_mentions_odds_is_dropped_and_the_rest_is_kept(tmp_path):

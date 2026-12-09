@@ -16,6 +16,8 @@ from ...utils.logger import get_logger
 
 logger = get_logger('briefbuilder.services.scrubber')
 
+MAX_TOKENS = 32000
+
 _SYSTEM = (
     "You are a contamination scrubber for a neutral research brief. Your ONLY job is to "
     "remove betting/market contamination. REMOVE (whole sentence) anything with betting odds, "
@@ -43,6 +45,8 @@ class ScrubResult:
     cleaned_brief: str
     removals: List[Removal]
     degraded: bool = False
+    why: str = ''           # what went wrong, when degraded
+    cut_off: bool = False   # the answer ran into the token limit: asking again the same way would do the same
 
     def to_dict(self) -> Dict[str, Any]:
         return {'cleaned_brief': self.cleaned_brief,
@@ -63,15 +67,17 @@ def build_prompt(brief_text: str) -> List[Dict[str, str]]:
 
 def scrub(brief_text: str, llm) -> ScrubResult:
     try:
-        # The scrubber echoes the whole brief (~3k tokens) and newer models think before answering,
-        # which also counts against max_tokens; 8k was cutting the JSON off mid-brief.
-        response = llm.chat_json(build_prompt(brief_text), max_tokens=16000)
+        # The scrubber echoes the whole brief (~4k tokens) and newer models think before answering,
+        # which also counts against max_tokens. 8k cut the JSON off mid-brief, and so did 16k on a brief
+        # about a Fed decision day, twice. The limit costs nothing unless it is used.
+        response = llm.chat_json(build_prompt(brief_text), max_tokens=MAX_TOKENS)
     except Exception as e:
         logger.error(f"scrubber LLM call failed: {e}")
-        return ScrubResult(cleaned_brief=brief_text, removals=[], degraded=True)
+        return ScrubResult(cleaned_brief=brief_text, removals=[], degraded=True,
+                           why=f"{type(e).__name__}: {str(e)[:160]}", cut_off=type(e).__name__ == 'CutOff')
     if not isinstance(response, dict):
         logger.error("scrubber returned a malformed response; passing brief through unscrubbed")
-        return ScrubResult(cleaned_brief=brief_text, removals=[], degraded=True)
+        return ScrubResult(cleaned_brief=brief_text, removals=[], degraded=True, why="answer was not a JSON object")
 
     cleaned = response.get('cleaned_brief')
     if not isinstance(cleaned, str):
@@ -89,4 +95,5 @@ def scrub(brief_text: str, llm) -> ScrubResult:
             action=r.get('action', 'delete'),
         ))
     logger.info(f"scrubber: {len(removals)} removal(s)")
-    return ScrubResult(cleaned_brief=cleaned, removals=removals, degraded=degraded)
+    return ScrubResult(cleaned_brief=cleaned, removals=removals, degraded=degraded,
+                       why="answer had no cleaned_brief" if degraded else '')

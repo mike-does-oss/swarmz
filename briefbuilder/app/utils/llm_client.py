@@ -11,6 +11,10 @@ from openai import OpenAI
 from ..config import Config
 
 
+class CutOff(ValueError):
+    """The model's answer stopped at max_tokens, so it is incomplete."""
+
+
 class LLMClient:
     """LLM客户端"""
     
@@ -55,6 +59,7 @@ class LLMClient:
         Returns:
             模型响应文本
         """
+        self.cut_off = False
         if self.claude_code:
             from swarmz import claude_code
             system = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
@@ -83,7 +88,8 @@ class LLMClient:
                 response = self.client.chat.completions.create(**kwargs)
             else:
                 raise
-        content = response.choices[0].message.content
+        self.cut_off = response.choices[0].finish_reason == 'length'    # the answer ran into max_tokens
+        content = response.choices[0].message.content or ''
         # 部分模型（如MiniMax M2.5）会在content中包含<think>思考内容，需要移除
         content = re.sub(r'<think>[\s\S]*?</think>', '', content).strip()
         return content
@@ -121,6 +127,8 @@ class LLMClient:
                 temperature=temperature,
                 max_tokens=max_tokens
             )
+        if getattr(self, 'cut_off', False):      # half a JSON object cannot be read: say why, not "invalid JSON"
+            raise CutOff(f"answer cut off at max_tokens={max_tokens}")
         # 清理markdown代码块标记
         cleaned_response = response.strip()
         cleaned_response = re.sub(r'^```(?:json)?\s*\n?', '', cleaned_response, flags=re.IGNORECASE)
